@@ -1,4 +1,4 @@
-const CACHE = 'ar-distance-v1';
+const CACHE = 'ar-distance-v2';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png',
   './three.module.js'];
 self.addEventListener('install', e => {

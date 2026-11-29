@@ -191,7 +191,7 @@ async function startAR() {
       domOverlay: { root: $('overlay') }
     });
   } catch (e) {
-    arStatus.textContent = 'ARを開始できませんでした：' + e.message; arStatus.classList.remove('ok'); return;
+    arStatus.textContent = 'ARを開始できませんでした（' + (e.message||e.name) + '）。「Google Play開発者サービス（AR）」のインストールが終わっているか確認してください。Playストアで「Wi-Fi待機中」と出る場合は、Wi-Fiにつなぐか、ダウンロード設定を「どのネットワークでも可」にしてください。'; arStatus.classList.remove('ok'); return;
   }
   $('overlay').classList.add('on');
   renderer.xr.setReferenceSpaceType('local');
@@ -284,38 +284,74 @@ $('undoBtn').onclick = undo;
 $('exitBtn').onclick = () => session && session.end();
 
 /* ================= tilt mode ================= */
-let stream = null, held = false, lastBeta = null;
+let stream = null, held = false, pitch = null, side = 0, gotSensor = false, watchdog = null;
+const tHint = $('tHint'), tDist = $('tDist'), tSub = $('tSub');
+
 async function startTilt() {
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-  } catch (e) { alertHome('カメラを使えませんでした。カメラの許可を確認してください。'); return; }
-  $('vid').srcObject = stream;
-  if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
-    try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
-  }
-  held = false; $('holdBtn').textContent = '値を固定';
+  held = false; pitch = null; gotSensor = false;
+  $('holdBtn').textContent = '値を固定';
+  tDist.textContent = '—'; tSub.textContent = '';
+  tHint.textContent = 'カメラを起動しています…';
   $('tilt').classList.add('on');
+
+  // sensors first (iOS needs the permission call inside the tap)
+  try { if (window.DeviceMotionEvent && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) {}
+  try { if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+  window.addEventListener('devicemotion', onMotion);
   window.addEventListener('deviceorientation', onOrient);
+  clearTimeout(watchdog);
+  watchdog = setTimeout(() => { if (!gotSensor) { tHint.textContent = '傾きセンサーの値が届きません'; tSub.textContent = 'Chromeの「サイトの設定」→「モーションセンサー」が許可になっているか確認してください'; } }, 3000);
+
+  // camera
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    const v = $('vid'); v.srcObject = stream;
+    try { await v.play(); } catch (e) {}
+    if (!gotSensor) tHint.textContent = '携帯を縦に持ち、照準を物の根元に合わせてください';
+  } catch (e) {
+    tHint.textContent = 'カメラを起動できませんでした（' + (e.name || 'エラー') + '）';
+    tSub.textContent = 'Chromeの「サイトの設定」でカメラを許可してください。距離の計算は続けて使えます。';
+  }
 }
+
+// gravity vector -> camera pitch. 0 = camera straight down, 90 = level (portrait)
+function onMotion(e) {
+  const g = e.accelerationIncludingGravity;
+  if (!g || g.y == null || g.z == null) return;
+  let x = g.x || 0, y = g.y, z = g.z;
+  if (y < 0) { x = -x; y = -y; z = -z; }   // some devices report the opposite sign
+  const b = Math.atan2(y, z) * 180 / Math.PI;
+  side = Math.atan2(x, Math.hypot(y, z)) * 180 / Math.PI;
+  feed(b);
+}
+// fallback when no accelerometer data arrives
 function onOrient(e) {
-  if (held || e.beta == null) return;
-  lastBeta = lastBeta == null ? e.beta : lastBeta + (e.beta - lastBeta) * 0.2;
+  if (e.beta == null) return;
+  if (gotSensor === 'motion') return;
+  side = e.gamma || 0;
+  feed(e.beta, 'orient');
+}
+function feed(b, src) {
+  if (gotSensor !== 'motion') gotSensor = src === 'orient' ? 'orient' : 'motion';
+  if (held) return;
+  pitch = pitch == null ? b : pitch + (b - pitch) * 0.15;
   const h = parseFloat($('hIn').value) || 1.45;
-  const b = lastBeta;   // 0 = camera straight down, 90 = level (portrait)
-  const below = 90 - b; // degrees below horizon
-  if (Math.abs(e.gamma) > 25) { $('tHint').textContent = '携帯を左右に傾けず、縦にまっすぐ持ってください'; }
-  else $('tHint').textContent = '照準を物の根元（床との接点）に合わせてください';
-  if (below < 2 || b <= 0) { $('tDist').textContent = '—'; $('tSub').textContent = '照準が水平より上です。下に向けてください'; return; }
-  const d = h * Math.tan(b * Math.PI / 180);
-  $('tDist').textContent = fmt(d);
-  $('tSub').textContent = `下向き ${below.toFixed(1)}° ／ 高さ ${h.toFixed(2)} m`;
+  const below = 90 - pitch;
+  tHint.textContent = Math.abs(side) > 20 ? '携帯を左右に傾けず、縦にまっすぐ持ってください'
+                                           : '照準を物の根元（床との接点）に合わせてください';
+  if (below < 2) { tDist.textContent = '—'; tSub.textContent = `照準が水平より上です（${(-below).toFixed(1)}° 上向き）。下に向けてください`; return; }
+  if (pitch < 1) { tDist.textContent = fmt(0); tSub.textContent = '真下を向いています'; return; }
+  const d = h * Math.tan(pitch * Math.PI / 180);
+  tDist.textContent = fmt(d);
+  tSub.textContent = `下向き ${below.toFixed(1)}° ／ 高さ ${h.toFixed(2)} m`;
 }
 function stopTilt() {
+  window.removeEventListener('devicemotion', onMotion);
   window.removeEventListener('deviceorientation', onOrient);
+  clearTimeout(watchdog);
   if (stream) stream.getTracks().forEach(t => t.stop());
-  stream = null; lastBeta = null; $('tilt').classList.remove('on');
+  stream = null; $('tilt').classList.remove('on');
 }
-function alertHome(msg) { arStatus.textContent = msg; arStatus.classList.remove('ok'); }
 $('tiltBtn').onclick = startTilt;
 $('tExit').onclick = stopTilt;
 $('holdBtn').onclick = () => { held = !held; $('holdBtn').textContent = held ? '固定を解除' : '値を固定'; };
