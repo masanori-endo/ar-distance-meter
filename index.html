@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0F151C">
+<title>AR測距計</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{
+  --bg:#0F151C; --panel:#18212B; --fg:#E6ECF2; --muted:#8C9AA8; --line:#2A3643;
+  --accent:#6E9CF0; --mark:#FFC21A; --warn:#F0A060;
+  --sans:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;
+  --mono:ui-monospace,"Roboto Mono",Menlo,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:var(--sans);-webkit-tap-highlight-color:transparent}
+button{font:600 1rem var(--sans);border:0;border-radius:12px;padding:14px 18px;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);color:#08101C}
+.secondary{background:var(--panel);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line)}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+/* ---------- start screen ---------- */
+#home{max-width:520px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 24px) max(16px,env(safe-area-inset-right)) 32px max(16px,env(safe-area-inset-left));display:flex;flex-direction:column;gap:18px}
+#home h1{margin:0;font-size:1.5rem}
+#home p{margin:0;color:var(--muted);line-height:1.7;font-size:.92rem}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.card h2{margin:0;font-size:1.05rem}
+.tag{font-size:.72rem;font-weight:700;letter-spacing:.08em;color:var(--accent)}
+.status{font-size:.85rem;color:var(--warn)}
+.status.ok{color:var(--accent)}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:.82rem;color:var(--muted)}
+input[type=number]{font:16px var(--sans);padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+
+/* ---------- AR overlay ---------- */
+#overlay{position:fixed;inset:0;display:none;pointer-events:none;color:#fff}
+#overlay.on{display:block}
+.top{position:absolute;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 12px) 16px 16px;
+  background:linear-gradient(rgba(0,0,0,.65),rgba(0,0,0,0));text-align:center;text-shadow:0 1px 3px #000}
+.big{font-family:var(--mono);font-weight:700;font-size:3rem;line-height:1.1;font-variant-numeric:tabular-nums}
+.small{font-size:.85rem;opacity:.9}
+.cross{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px}
+.cross::before,.cross::after{content:"";position:absolute;background:var(--mark);box-shadow:0 0 2px #000}
+.cross::before{left:21px;top:0;width:2px;height:44px}.cross::after{top:21px;left:0;height:2px;width:44px}
+.bottom{position:absolute;left:0;right:0;bottom:0;padding:16px 16px calc(env(safe-area-inset-bottom) + 16px);
+  background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.7));display:flex;flex-direction:column;gap:10px;pointer-events:auto}
+.bar{display:flex;gap:10px}.bar button{flex:1}
+#segs{font-family:var(--mono);font-size:.9rem;max-height:20vh;overflow-y:auto;text-shadow:0 1px 3px #000}
+.add{background:var(--mark);color:#1A1300}
+
+/* ---------- tilt mode ---------- */
+#tilt{position:fixed;inset:0;display:none;background:#000}
+#tilt.on{display:block}
+#tilt video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+</style>
+</head>
+<body>
+
+<main id="home">
+  <div>
+    <h1>AR測距計</h1>
+    <p>カメラを向けるだけで、画面中央の照準が当たった場所までの距離をリアルタイムで表示します。</p>
+  </div>
+
+  <section class="card">
+    <span class="tag">高精度・おすすめ</span>
+    <h2>ARモード（ARCore）</h2>
+    <p>床・壁・机などの面を認識して距離を測ります。点を置けば2点間の長さも測れます。目安の誤差は数m以内で1〜数cmです。</p>
+    <p class="status" id="arStatus">対応状況を確認しています…</p>
+    <button class="primary" id="arBtn" disabled>ARで測る</button>
+  </section>
+
+  <section class="card">
+    <span class="tag">ARCore非対応の機種向け</span>
+    <h2>傾きモード（簡易）</h2>
+    <p>携帯を目の高さで縦に持ち、照準を測りたい物の<b>床との接点（根元）</b>に合わせると、携帯の傾きから地面上の距離を計算します。誤差は5〜10%程度です。</p>
+    <label class="f">カメラ（レンズ）の床からの高さ (m)
+      <input id="hIn" type="number" inputmode="decimal" step="0.01" min="0.2" value="1.45">
+    </label>
+    <button class="secondary" id="tiltBtn">傾きで測る</button>
+  </section>
+
+  <section class="card">
+    <h2>ARモードの使い方</h2>
+    <p>1. 「ARで測る」を押し、携帯をゆっくり左右に動かして周りを認識させます。<br>
+       2. 黄色い輪が出たら、その場所までの距離が上に表示されます。<br>
+       3. 「点を置く」を2回押すと、その2点間の長さが測れます。続けて押すと連続で測れます。</p>
+  </section>
+</main>
+
+<!-- AR DOM overlay -->
+<div id="overlay">
+  <div class="top">
+    <div class="small" id="hint">携帯をゆっくり動かして、床や壁を認識させてください</div>
+    <div class="big" id="dist">—</div>
+    <div class="small mono" id="sub"></div>
+  </div>
+  <div class="cross"></div>
+  <div class="bottom">
+    <div id="segs"></div>
+    <div class="bar">
+      <button class="add" id="addBtn">点を置く</button>
+      <button class="secondary" id="undoBtn">戻す</button>
+      <button class="secondary" id="exitBtn">終了</button>
+    </div>
+  </div>
+</div>
+
+<!-- tilt mode -->
+<div id="tilt">
+  <video id="vid" playsinline muted autoplay></video>
+  <div class="top">
+    <div class="small" id="tHint">照準を物の根元（床との接点）に合わせてください</div>
+    <div class="big" id="tDist">—</div>
+    <div class="small mono" id="tSub"></div>
+  </div>
+  <div class="cross"></div>
+  <div class="bottom">
+    <div class="bar">
+      <button class="add" id="holdBtn">値を固定</button>
+      <button class="secondary" id="tExit">終了</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from './three.module.js';
+
+const $ = id => document.getElementById(id);
+const fmt = m => m < 1 ? (m*100).toFixed(1) + ' cm' : m.toFixed(2) + ' m';
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+
+/* ================= AR mode ================= */
+const arStatus = $('arStatus'), arBtn = $('arBtn');
+(async () => {
+  if (!window.isSecureContext) { arStatus.textContent = 'HTTPSで開いてください。'; return; }
+  if (!navigator.xr) { arStatus.textContent = 'このブラウザはARに対応していません。AndroidのChromeで開いてください。'; return; }
+  try {
+    const ok = await navigator.xr.isSessionSupported('immersive-ar');
+    if (ok) { arStatus.textContent = 'この携帯はARモードに対応しています。'; arStatus.classList.add('ok'); arBtn.disabled = false; }
+    else arStatus.textContent = 'この携帯ではARモードが使えません。「Google Play開発者サービス（AR）」を入れると使える場合があります。下の傾きモードは使えます。';
+  } catch (e) { arStatus.textContent = 'ARの対応状況を確認できませんでした。'; }
+})();
+
+let renderer, scene, camera, session, hitSource, reticle;
+const points = [];          // THREE.Vector3[]
+const markers = [];         // meshes + lines
+const hitPos = new THREE.Vector3();
+const camPos = new THREE.Vector3();
+let hasHit = false, smooth = null;
+let liveLine = null;
+
+function initThree() {
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.xr.enabled = true;
+  renderer.domElement.style.display = 'none';
+  document.body.appendChild(renderer.domElement);
+
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 50);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 2));
+
+  const ring = new THREE.RingGeometry(0.035, 0.045, 40).rotateX(-Math.PI / 2);
+  const dot = new THREE.CircleGeometry(0.006, 16).rotateX(-Math.PI / 2);
+  reticle = new THREE.Group();
+  reticle.add(new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ color: 0xffc21a })));
+  reticle.add(new THREE.Mesh(dot, new THREE.MeshBasicMaterial({ color: 0xffffff })));
+  reticle.matrixAutoUpdate = false;
+  reticle.visible = false;
+  scene.add(reticle);
+
+  const lg = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+  liveLine = new THREE.Line(lg, new THREE.LineDashedMaterial({ color: 0xffc21a, dashSize: 0.02, gapSize: 0.015 }));
+  liveLine.visible = false;
+  scene.add(liveLine);
+}
+
+async function startAR() {
+  if (!renderer) initThree();
+  try {
+    session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test'],
+      optionalFeatures: ['dom-overlay'],
+      domOverlay: { root: $('overlay') }
+    });
+  } catch (e) {
+    arStatus.textContent = 'ARを開始できませんでした：' + e.message; arStatus.classList.remove('ok'); return;
+  }
+  $('overlay').classList.add('on');
+  renderer.xr.setReferenceSpaceType('local');
+  await renderer.xr.setSession(session);
+  const viewer = await session.requestReferenceSpace('viewer');
+  try { hitSource = await session.requestHitTestSource({ space: viewer, entityTypes: ['plane', 'point'] }); }
+  catch (e) { hitSource = await session.requestHitTestSource({ space: viewer }); }
+  session.addEventListener('end', onEnd);
+  renderer.setAnimationLoop(onFrame);
+}
+
+function onFrame(t, frame) {
+  if (!frame) return;
+  const ref = renderer.xr.getReferenceSpace();
+  const vp = frame.getViewerPose(ref);
+  if (vp) { const p = vp.transform.position; camPos.set(p.x, p.y, p.z); }
+  const hits = hitSource ? frame.getHitTestResults(hitSource) : [];
+  if (hits.length) {
+    const pose = hits[0].getPose(ref);
+    reticle.matrix.fromArray(pose.transform.matrix);
+    reticle.visible = true; hasHit = true;
+    hitPos.setFromMatrixPosition(reticle.matrix);
+  } else { reticle.visible = false; hasHit = false; }
+  updateReadout();
+  renderer.render(scene, camera);
+}
+
+function updateReadout() {
+  if (!hasHit) {
+    $('hint').textContent = '面が見つかりません。携帯をゆっくり動かしてください';
+    $('dist').textContent = '—'; $('sub').textContent = ''; liveLine.visible = false; smooth = null; return;
+  }
+  const d = camPos.distanceTo(hitPos);
+  smooth = smooth == null ? d : smooth + (d - smooth) * 0.25;   // reduce jitter
+  const horiz = Math.hypot(hitPos.x - camPos.x, hitPos.z - camPos.z);
+  if (points.length) {
+    const last = points[points.length - 1], seg = last.distanceTo(hitPos);
+    $('hint').textContent = '最後の点から照準までの長さ';
+    $('dist').textContent = fmt(seg);
+    $('sub').textContent = 'カメラから照準まで ' + fmt(smooth);
+    const pos = liveLine.geometry.attributes.position;
+    pos.setXYZ(0, last.x, last.y, last.z); pos.setXYZ(1, hitPos.x, hitPos.y, hitPos.z); pos.needsUpdate = true;
+    liveLine.computeLineDistances(); liveLine.visible = true;
+  } else {
+    $('hint').textContent = 'カメラから照準までの距離';
+    $('dist').textContent = fmt(smooth);
+    $('sub').textContent = '水平距離 ' + fmt(horiz) + ' ／ 高さの差 ' + fmt(Math.abs(hitPos.y - camPos.y));
+    liveLine.visible = false;
+  }
+}
+
+function addPoint() {
+  if (!hasHit) return;
+  const p = hitPos.clone();
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.008, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffc21a }));
+  m.position.copy(p); scene.add(m); markers.push([m]);
+  if (points.length) {
+    const g = new THREE.BufferGeometry().setFromPoints([points[points.length - 1], p]);
+    const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xffffff }));
+    scene.add(l); markers[markers.length - 1].push(l);
+  }
+  points.push(p);
+  if (navigator.vibrate) navigator.vibrate(15);
+  renderSegs();
+}
+function undo() {
+  if (!points.length) return;
+  points.pop(); markers.pop().forEach(o => { scene.remove(o); o.geometry.dispose(); });
+  renderSegs();
+}
+function renderSegs() {
+  const el = $('segs'); el.textContent = '';
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    const d = points[i - 1].distanceTo(points[i]); total += d;
+    const row = document.createElement('div'); row.textContent = `区間${i}：${fmt(d)}`; el.prepend(row);
+  }
+  if (points.length > 2) { const row = document.createElement('div'); row.textContent = `合計：${fmt(total)}`; el.prepend(row); }
+}
+function onEnd() {
+  renderer.setAnimationLoop(null);
+  hitSource = null; session = null;
+  while (points.length) undo();
+  $('overlay').classList.remove('on');
+}
+
+arBtn.onclick = startAR;
+$('addBtn').onclick = addPoint;
+$('undoBtn').onclick = undo;
+$('exitBtn').onclick = () => session && session.end();
+
+/* ================= tilt mode ================= */
+let stream = null, held = false, lastBeta = null;
+async function startTilt() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch (e) { alertHome('カメラを使えませんでした。カメラの許可を確認してください。'); return; }
+  $('vid').srcObject = stream;
+  if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+    try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+  }
+  held = false; $('holdBtn').textContent = '値を固定';
+  $('tilt').classList.add('on');
+  window.addEventListener('deviceorientation', onOrient);
+}
+function onOrient(e) {
+  if (held || e.beta == null) return;
+  lastBeta = lastBeta == null ? e.beta : lastBeta + (e.beta - lastBeta) * 0.2;
+  const h = parseFloat($('hIn').value) || 1.45;
+  const b = lastBeta;   // 0 = camera straight down, 90 = level (portrait)
+  const below = 90 - b; // degrees below horizon
+  if (Math.abs(e.gamma) > 25) { $('tHint').textContent = '携帯を左右に傾けず、縦にまっすぐ持ってください'; }
+  else $('tHint').textContent = '照準を物の根元（床との接点）に合わせてください';
+  if (below < 2 || b <= 0) { $('tDist').textContent = '—'; $('tSub').textContent = '照準が水平より上です。下に向けてください'; return; }
+  const d = h * Math.tan(b * Math.PI / 180);
+  $('tDist').textContent = fmt(d);
+  $('tSub').textContent = `下向き ${below.toFixed(1)}° ／ 高さ ${h.toFixed(2)} m`;
+}
+function stopTilt() {
+  window.removeEventListener('deviceorientation', onOrient);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; lastBeta = null; $('tilt').classList.remove('on');
+}
+function alertHome(msg) { arStatus.textContent = msg; arStatus.classList.remove('ok'); }
+$('tiltBtn').onclick = startTilt;
+$('tExit').onclick = stopTilt;
+$('holdBtn').onclick = () => { held = !held; $('holdBtn').textContent = held ? '固定を解除' : '値を固定'; };
+</script>
+</body>
+</html>
